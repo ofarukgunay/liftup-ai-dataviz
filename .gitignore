@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private source data
+/data/raw/*
+!/data/raw/.gitkeep
+
+# Local working copies
+/.local/
