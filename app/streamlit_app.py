@@ -13,6 +13,7 @@ st.set_page_config(
 # ---------------------------------------------------------------------------
 def init_state():
     defaults = {
+        "filter_reset_id": 0,
         "file_signature": None,
         "selected_sheet": None,
         "df_raw": None,
@@ -31,6 +32,7 @@ def init_state():
 def reset_workspace():
     """Dosya değiştiğinde, aynı isimle yeniden yüklendiğinde veya sayfa/tablo değiştiğinde tüm eski seçimleri temizler."""
     st.session_state.filters = {}
+    st.session_state.filter_reset_id = st.session_state.get("filter_reset_id", 0) + 1
     st.session_state.query_text = ""
     st.session_state.chart_config = {}
     st.session_state.chart_result = None
@@ -141,15 +143,152 @@ for w in st.session_state.warnings:
     st.warning(w)
 
 # ---------------------------------------------------------------------------
-# 2. SOL BÖLÜM: Dinamik Filtre Paneli (Görev 4.2 buraya gelecek)
+# 2. SOL BÖLÜM: Dinamik Filtre Paneli (Görev 4.2)
 # ---------------------------------------------------------------------------
+def apply_filters(df: pd.DataFrame, active_filters: dict, col_types: dict) -> pd.DataFrame:
+    """Seçili filtreleri DataFrame üzerine uygular."""
+    filtered = df.copy()
+    for col, f_val in active_filters.items():
+        if col not in filtered.columns or not f_val:
+            continue
+        c_type = col_types.get(col, "Metin / Kategori")
+        null_mode = f_val.get("null_mode", "Dahil Et")
+
+        # Boş değer filtresi
+        if null_mode == "Yalnızca Boş":
+            filtered = filtered[filtered[col].isna()]
+            continue
+        elif null_mode == "Hariç Tut":
+            filtered = filtered[filtered[col].notna()]
+
+        if c_type == "Sayısal":
+            rng = f_val.get("range")
+            if rng is not None:
+                series_num = pd.to_numeric(filtered[col], errors="coerce")
+                filtered = filtered[
+                    series_num.isna() | ((series_num >= rng[0]) & (series_num <= rng[1]))
+                ]
+        elif c_type == "Tarih":
+            d_rng = f_val.get("date_range")
+            if d_rng and len(d_rng) == 2:
+                series_dt = pd.to_datetime(filtered[col], errors="coerce").dt.date
+                filtered = filtered[
+                    series_dt.isna() | ((series_dt >= d_rng[0]) & (series_dt <= d_rng[1]))
+                ]
+        elif c_type == "Evet/Hayır":
+            choice = f_val.get("bool_choice", "Tümü")
+            if choice == "Evet":
+                filtered = filtered[filtered[col].astype(str).str.lower().isin(["true", "1", "evet", "yes"])]
+            elif choice == "Hayır":
+                filtered = filtered[filtered[col].astype(str).str.lower().isin(["false", "0", "hayır", "no"])]
+        else:  # Metin / Kategori / Kod
+            selected = f_val.get("selected", [])
+            if selected:
+                filtered = filtered[filtered[col].astype(str).isin(selected)]
+            search_txt = f_val.get("search", "").strip()
+            if search_txt:
+                filtered = filtered[filtered[col].astype(str).str.contains(search_txt, case=False, na=False)]
+
+    return filtered
+
+
+df_filtered = None
+
 with st.sidebar:
     st.header("2. Dinamik Filtreler")
     if st.session_state.df_raw is None:
         st.info("Filtreleri görmek için önce bir dosya yükleyin.")
     else:
-        st.caption(f"Toplam satır: {len(st.session_state.df_raw)}")
-        st.info("Görev 4.2 kapsamında dinamik filtre kontrolleri bu alana eklenecek.")
+        df_raw = st.session_state.df_raw
+        rid = st.session_state.get("filter_reset_id", 0)
+
+        # Dinamik filtre widget'larını yan etkisiz sıfırlamak için key versioning uygulanır.
+        if st.button("Filtreleri Temizle", use_container_width=True):
+            st.session_state.filters = {}
+            st.session_state.filter_reset_id = rid + 1
+            st.rerun()
+
+
+
+        new_filters = {}
+        for col in df_raw.columns:
+            c_type = st.session_state.column_types.get(col, "Metin / Kategori")
+            with st.expander(f"{col} ({c_type})", expanded=False):
+                f_entry = {}
+                has_nulls = df_raw[col].isna().any()
+                if has_nulls:
+                    f_entry["null_mode"] = st.radio(
+                        "Boş değerler",
+                        options=["Dahil Et", "Hariç Tut", "Yalnızca Boş"],
+                        key=f"null_{col}_{rid}",
+                        horizontal=True,
+                    )
+
+                if c_type == "Sayısal":
+                    s_num = pd.to_numeric(df_raw[col], errors="coerce").dropna()
+                    if not s_num.empty:
+                        min_v, max_v = float(s_num.min()), float(s_num.max())
+                        if min_v < max_v:
+                            f_entry["range"] = st.slider(
+                                "Min - Maks",
+                                min_value=min_v,
+                                max_value=max_v,
+                                value=(min_v, max_v),
+                                key=f"num_{col}_{rid}",
+                            )
+                elif c_type == "Tarih":
+                    s_dt = pd.to_datetime(df_raw[col], errors="coerce").dropna()
+                    if not s_dt.empty:
+                        min_d, max_d = s_dt.min().date(), s_dt.max().date()
+                        f_entry["date_range"] = st.date_input(
+                            "Tarih Aralığı",
+                            value=(min_d, max_d),
+                            key=f"dt_{col}_{rid}",
+                        )
+                elif c_type == "Evet/Hayır":
+                    f_entry["bool_choice"] = st.radio(
+                        "Seçim",
+                        options=["Tümü", "Evet", "Hayır"],
+                        key=f"bool_{col}_{rid}",
+                        horizontal=True,
+                    )
+                else:
+                    uniques = sorted(df_raw[col].dropna().astype(str).unique().tolist())
+                    if len(uniques) <= 50:
+                        f_entry["selected"] = st.multiselect(
+                            "Değer Seçin",
+                            options=uniques,
+                            key=f"cat_{col}_{rid}",
+                        )
+                    f_entry["search"] = st.text_input(
+                        "Metin / Kod Ara",
+                        key=f"txt_{col}_{rid}",
+                    )
+
+                # Etkin filtre kontrolü
+                is_active = (
+                    f_entry.get("null_mode", "Dahil Et") != "Dahil Et"
+                    or bool(f_entry.get("selected"))
+                    or bool(f_entry.get("search", "").strip())
+                    or f_entry.get("bool_choice", "Tümü") != "Tümü"
+                    or ("range" in f_entry and f_entry["range"] != (float(pd.to_numeric(df_raw[col], errors="coerce").min()), float(pd.to_numeric(df_raw[col], errors="coerce").max())))
+                )
+                if is_active:
+                    new_filters[col] = f_entry
+
+        st.session_state.filters = new_filters
+        df_filtered = apply_filters(df_raw, new_filters, st.session_state.column_types)
+
+        st.divider()
+        st.metric("Eşleşen Satır", f"{len(df_filtered)} / {len(df_raw)}")
+
+        if new_filters:
+            st.caption("Etkin filtreler: " + ", ".join(new_filters.keys()))
+
+        # 0 satır durumu
+        if len(df_filtered) == 0:
+            st.error("Seçili filtrelerle eşleşen kayıt kalmadı (0 satır).")
+            st.session_state.chart_result = None
 
 # ---------------------------------------------------------------------------
 # 3, 4 ve 5. BÖLÜMLER: Ana Bölüm, Grafik Ayarları, Sonuç Alanı (Görev 4.3)
