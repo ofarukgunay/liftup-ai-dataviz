@@ -293,22 +293,144 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 # 3, 4 ve 5. BÖLÜMLER: Ana Bölüm, Grafik Ayarları, Sonuç Alanı (Görev 4.3)
 # ---------------------------------------------------------------------------
+def build_chart(df: pd.DataFrame, chart_type: str, x_col: str, y_col: str | None, agg: str):
+    """Seçilen ayarlara göre özet veri ve grafik üretir."""
+    if df is None or df.empty or not x_col or x_col not in df.columns:
+        return None, None
+
+    work = df.copy()
+
+    if chart_type == "Dağılım (Histogram)" or y_col is None or y_col == "(Yok - Satır Sayısı)":
+        summary = work[x_col].astype(str).value_counts().reset_index()
+        summary.columns = [x_col, "Adet"]
+        return summary, "Adet"
+
+    work[y_col] = pd.to_numeric(work[y_col], errors="coerce")
+    work = work.dropna(subset=[y_col])
+    if work.empty:
+        return None, None
+
+    if agg == "Toplam":
+        summary = work.groupby(x_col, as_index=False)[y_col].sum()
+    elif agg == "Ortalama":
+        summary = work.groupby(x_col, as_index=False)[y_col].mean()
+    elif agg == "En Yüksek (Maks)":
+        summary = work.groupby(x_col, as_index=False)[y_col].max()
+    elif agg == "En Düşük (Min)":
+        summary = work.groupby(x_col, as_index=False)[y_col].min()
+    else:
+        summary = work.groupby(x_col, as_index=False)[y_col].count()
+
+    return summary, y_col
+
+
 col_main, col_settings = st.columns([2, 1])
 
-with col_main:
-    with st.container(border=True):
-        st.subheader("3. Ana Bölüm — Türkçe Sorgu Alanı")
-        st.text_input(
-            "Türkçe sorgunuz (isteğe bağlı)",
-            key="query_text",
-            placeholder="Örn: Aylara göre toplam satışları çubuk grafikte göster",
-        )
-
-    with st.container(border=True):
-        st.subheader("5. Sonuç Alanı")
-        st.caption("Etkileşimli grafik, özet değerler ve etkin filtre etiketleri burada görünecek.")
+active_df = df_filtered if df_filtered is not None else st.session_state.df_raw
+all_cols = list(active_df.columns) if active_df is not None else []
+num_cols = [
+    c for c in all_cols
+    if st.session_state.column_types.get(c) == "Sayısal"
+]
 
 with col_settings:
     with st.container(border=True):
         st.subheader("4. Grafik Ayarları (Manuel)")
-        st.caption("Grafik türü seçici ve manuel ayar formları burada yer alacak.")
+        if active_df is None:
+            st.info("Grafik ayarları için önce bir dosya yükleyin.")
+            chart_type, x_col, y_col, agg = None, None, None, "Toplam"
+        else:
+            chart_type = st.selectbox(
+                "Grafik Türü",
+                options=["Çubuk Grafik", "Çizgi Grafik", "Alan Grafik", "Dağılım (Histogram)"],
+                key="cfg_chart_type",
+            )
+            x_col = st.selectbox(
+                "X Ekseni (Kategori / Tarih)",
+                options=all_cols,
+                key="cfg_x_col",
+            )
+            y_options = ["(Yok - Satır Sayısı)"] + num_cols
+            y_col = st.selectbox(
+                "Y Ekseni (Sayısal Değer)",
+                options=y_options,
+                index=1 if len(num_cols) > 0 else 0,
+                key="cfg_y_col",
+            )
+            agg = st.selectbox(
+                "Hesaplama (Agregasyon)",
+                options=["Toplam", "Ortalama", "En Yüksek (Maks)", "En Düşük (Min)", "Sayım"],
+                key="cfg_agg",
+            )
+def apply_turkish_query():
+    """Widget'lar oluşturulmadan önce sorguyu analiz edip grafik ayarlarını günceller."""
+    q_low = st.session_state.get("query_text", "").strip().lower()
+    if not q_low:
+        return
+
+    if "çizgi" in q_low or "cizgi" in q_low or "trend" in q_low:
+        st.session_state.cfg_chart_type = "Çizgi Grafik"
+    elif "alan" in q_low:
+        st.session_state.cfg_chart_type = "Alan Grafik"
+    elif "dağılım" in q_low or "dagilim" in q_low or "histogram" in q_low:
+        st.session_state.cfg_chart_type = "Dağılım (Histogram)"
+    else:
+        st.session_state.cfg_chart_type = "Çubuk Grafik"
+
+    for c in all_cols:
+        if c.lower() in q_low:
+            if c in num_cols:
+                st.session_state.cfg_y_col = c
+            else:
+                st.session_state.cfg_x_col = c
+
+
+with col_main:
+    with st.container(border=True):
+        st.subheader("3. Ana Bölüm — Türkçe Sorgu Alanı")
+        query_col, btn_col = st.columns([3, 1])
+        with query_col:
+            st.text_input(
+                "Türkçe sorgunuz (isteğe bağlı)",
+                key="query_text",
+                placeholder="Örn: Kategoriye göre toplam satışları çubuk grafikte göster",
+                label_visibility="collapsed",
+            )
+        with btn_col:
+            st.button(
+                "Sorgula / Çiz",
+                type="primary",
+                use_container_width=True,
+                on_click=apply_turkish_query,
+            )
+
+
+    with st.container(border=True) :
+        st.subheader("5. Sonuç Alanı")
+        if active_df is None:
+            st.info("Sonuçları görmek için önce bir dosya yükleyin.")
+        elif len(active_df) == 0:
+            st.warning("Filtreler sonucunda görüntülenecek veri kalmadı (0 satır).")
+        elif x_col is not None:
+            summary_df, val_col = build_chart(active_df, chart_type, x_col, y_col, agg)
+            if summary_df is not None and not summary_df.empty:
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Filtrelenmiş Satır", len(active_df))
+                m2.metric("Grup Sayısı", len(summary_df))
+                m3.metric("Toplam Değer", f"{summary_df[val_col].sum():,.2f}")
+
+                if st.session_state.filters:
+                    st.caption("Etkin filtreler: " + " | ".join(st.session_state.filters.keys()))
+
+                chart_data = summary_df.set_index(x_col)[val_col]
+                if chart_type == "Çizgi Grafik":
+                    st.line_chart(chart_data, use_container_width=True)
+                elif chart_type == "Alan Grafik":
+                    st.area_chart(chart_data, use_container_width=True)
+                else:
+                    st.bar_chart(chart_data, use_container_width=True)
+
+                with st.expander("Özet Tabloyu Gör", expanded=False):
+                    st.dataframe(summary_df, use_container_width=True)
+            else:
+                st.warning("Seçilen sütunlarla grafik oluşturulamadı. Sayısal bir Y ekseni seçin.")
