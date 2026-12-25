@@ -75,7 +75,7 @@ Tamamen boş alanlar ölçü olarak sunulmaz. Tek değerli alanlar gereksiz seç
 
 ## 4. Bileşenler ve veri akışı
 
-Depodaki klasörler planlanan sorumlulukları gösterir. Uygulama geliştirme ve otomatik testler sonraki aşamada ele alınacaktır.
+[Çalışma alanı](../app/workspace.py), seçili tablonun profilini, etkin planı ve bekleyen sorgu önerisini yönetir. Manuel seçimler ve kullanıcı tarafından onaylanan öneriler aynı hesaplama ve çizim akışını kullanır. [Kabul testleri](../tests/README.md) bu akışı Streamlit ekranında doğrular.
 
 | Bilgi | Üreten | İçerik ve kullanım |
 |---|---|---|

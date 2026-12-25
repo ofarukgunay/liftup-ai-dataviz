@@ -23,7 +23,7 @@ Gerçek API testleri ilk sorgunun yanı sıra mevcut grafik seçimini, tarih/gra
 
 ## Dokuz uygulama kabul senaryosu
 
-`test_scenarios.py`, mimari belgesinin 5. bölümündeki dokuz senaryoyu gerçek uygulama üzerinden sınamak üzere hazırlanmıştır. Veri, analiz, görselleştirme, arayüz ve ortak şema henüz uygulanmadığından bunlar şu anda **atlanır**, başarı olarak sayılmaz. Ekip bu bileşenleri tamamladığında `tests\acceptance_adapter.py` ekleyerek bunları gerçek uygulamaya bağlamalıdır; adaptör hesaplamayı veya filtrelemeyi taklit etmemelidir. Adaptör yüklenince testler otomatik çalışır.
+[Kabul adaptörü](acceptance_adapter.py), Streamlit AppTest ile gerçek uygulamayı açar ve `test_scenarios.py` içindeki dokuz senaryoyu ekran kontrolleri üzerinden çalıştırır. Yalnızca model yanıtı test istemcisinden gelir. Dosya okuma, sorgu ayrıştırma, onay, filtreleme, hesaplama ve çizim uygulamadaki modülleri kullanır.
 
 Uçtan uca kabul kararı için genel test komutunu değil, ayrıca şu kontrolü çalıştırın:
 
@@ -31,7 +31,7 @@ Uçtan uca kabul kararı için genel test komutunu değil, ayrıca şu kontrolü
 python -m pytest -q tests\test_scenarios.py --require-acceptance
 ```
 
-Komut yalnızca dokuz senaryonun tamamı seçilip kurulum, test ve temizleme aşamaları atlanmadan geçtiğinde başarılı çıkar. Adaptör eksikse, bir senaryo atlanır veya `xfail` olursa ya da `-k` ile senaryoların bir kısmı seçilirse başarısız çıkar. Şu anda adaptör eksik olduğu için **başarısız olması beklenir**. Bu kontrol, LLM anlamsal doğrulamasındaki yukarıdaki `xfail` durumunun çözüldüğünü veya gerçek API testlerinin geçtiğini göstermez; bunlar ayrıca değerlendirilmelidir.
+Komut dokuz senaryonun tamamı çalışıp başarılı olduğunda geçer. Adaptör eksikse, bir senaryo atlanırsa veya yalnızca bazı senaryolar seçilirse başarısız olur. Bu kontrol canlı modelin Türkçe yorumlama doğruluğunu ölçmez.
 
 Adaptörün `create_app(llm_enabled: bool)` fonksiyonu gerçek uygulamayı kullanan bir nesne döndürür. Bu nesnenin yöntemleri:
 

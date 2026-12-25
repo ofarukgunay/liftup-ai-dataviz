@@ -1,436 +1,258 @@
-import hashlib
-import pandas as pd
+"""Streamlit bindings for the data, planner, analytics and chart modules."""
+
+from datetime import date
+import csv
+from zipfile import BadZipFile
+
 import streamlit as st
 
-st.set_page_config(
-    page_title="LIFT UP AI DataViz",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-
-# ---------------------------------------------------------------------------
-# Durum (Session State) Başlatma
-# ---------------------------------------------------------------------------
-def init_state():
-    defaults = {
-        "filter_reset_id": 0,
-        "file_signature": None,
-        "selected_sheet": None,
-        "df_raw": None,
-        "column_types": {},
-        "filters": {},
-        "query_text": "",
-        "chart_config": {},
-        "chart_result": None,
-        "warnings": [],
-    }
-    for k, v in defaults.items():
-        if k not in st.session_state:
-            st.session_state[k] = v
+from app.workspace import Workspace
+from src.data.loader import load_file
+from src.data.profiler import DataType, profile_table
+from src.viz import update_style
+from src.viz.themes import DEFAULT_PALETTE
 
 
-def reset_workspace():
-    """Dosya değiştiğinde, aynı isimle yeniden yüklendiğinde veya sayfa/tablo değiştiğinde tüm eski seçimleri temizler."""
-    st.session_state.filters = {}
-    st.session_state.filter_reset_id = st.session_state.get("filter_reset_id", 0) + 1
-    st.session_state.query_text = ""
-    st.session_state.chart_config = {}
-    st.session_state.chart_result = None
-    st.session_state.warnings = []
+CHARTS = {"pie": "Pasta Grafik", "bar": "Çubuk Grafik", "line": "Çizgi Grafik",
+          "scatter": "Dağılım Grafiği"}
+OPERATIONS = {"sum": "Toplam", "mean": "Ortalama", "min": "En düşük",
+              "max": "En yüksek", "count": "Kayıt sayısı"}
+TYPES = {"text": "Metin / Kategori", "integer": "Tam sayı", "float": "Ondalık sayı",
+         "date": "Tarih", "boolean": "Evet/Hayır", "unknown": "Belirsiz"}
+PALETTES = {"Varsayılan": DEFAULT_PALETTE, "Mavi": ("#16365C", "#3177AB", "#6CBADE", "#407791")}
 
 
-init_state()
-
-# ---------------------------------------------------------------------------
-# 1. ÜST BÖLÜM: Dosya Yükleme, Sayfa/Tablo Seçici, Önizleme & Sütun Türü Düzeltme
-# ---------------------------------------------------------------------------
-st.title("LIFT UP AI DataViz")
-
-with st.container(border=True):
-    st.subheader("1. Veri Yükleme ve Tablo Ayarları")
-    col_upload, col_sheet = st.columns([2, 1])
-
-    with col_upload:
-        uploaded_file = st.file_uploader(
-            "CSV veya Excel dosyası yükleyin",
-            type=["csv", "xlsx", "xls"],
-        )
-
-    if uploaded_file is not None:
-        file_bytes = uploaded_file.getvalue()
-        # Aynı isimle farklı dosya yüklense bile içerik hash'i değiştiği için reset tetiklenir
-        current_signature = hashlib.md5(file_bytes).hexdigest() + f"_{uploaded_file.name}"
-
-        if st.session_state.file_signature != current_signature:
-            reset_workspace()
-            st.session_state.file_signature = current_signature
-            st.session_state.selected_sheet = None
-            st.session_state.column_types = {}
-
-        is_excel = uploaded_file.name.lower().endswith((".xlsx", ".xls"))
-        sheet_names = ["CSV Tablosu"]
-        excel_file = None
-
-        if is_excel:
-            excel_file = pd.ExcelFile(uploaded_file)
-            sheet_names = excel_file.sheet_names
-
-        with col_sheet:
-            selected_sheet = st.selectbox(
-                "Sayfa / Tablo Seçin",
-                options=sheet_names,
-                key="sheet_selector",
-            )
-
-        if st.session_state.selected_sheet != selected_sheet:
-            if st.session_state.selected_sheet is not None:
-                reset_workspace()
-            st.session_state.selected_sheet = selected_sheet
-            st.session_state.column_types = {}
-
-            if is_excel and excel_file is not None:
-                df = pd.read_excel(excel_file, sheet_name=selected_sheet)
-            else:
-                df = pd.read_csv(uploaded_file)
-            st.session_state.df_raw = df
-
-            # İlk varsayılan sütun türleri
-            inferred = {}
-            for c in df.columns:
-                if pd.api.types.is_numeric_dtype(df[c]):
-                    inferred[c] = "Sayısal"
-                elif pd.api.types.is_datetime64_any_dtype(df[c]):
-                    inferred[c] = "Tarih"
-                elif pd.api.types.is_bool_dtype(df[c]):
-                    inferred[c] = "Evet/Hayır"
-                else:
-                    inferred[c] = "Metin / Kategori"
-            st.session_state.column_types = inferred
-
-        df = st.session_state.df_raw
-
-        if df is not None:
-            with st.expander("Veri Önizleme (İlk 10 satır)", expanded=False):
-                st.dataframe(df.head(10), use_container_width=True)
-
-            with st.expander("Sütun Türü ve Başlığı Düzeltme", expanded=False):
-                type_options = ["Metin / Kategori", "Sayısal", "Tarih", "Evet/Hayır"]
-                for col in list(df.columns):
-                    c1, c2 = st.columns([2, 1])
-                    with c1:
-                        st.text(col)
-                    with c2:
-                        current_t = st.session_state.column_types.get(col, "Metin / Kategori")
-                        new_t = st.selectbox(
-                            f"Tür ({col})",
-                            options=type_options,
-                            index=type_options.index(current_t),
-                            key=f"type_{col}",
-                            label_visibility="collapsed",
-                        )
-                        if new_t != current_t:
-                            st.session_state.column_types[col] = new_t
-                            # Sütun türü değiştiğinde etkilenen seçimleri kontrol et
-                            if col in st.session_state.filters:
-                                del st.session_state.filters[col]
-                                st.session_state.warnings.append(
-                                    f"'{col}' sütununun türü '{new_t}' olarak değiştirildiği için bu sütundaki eski filtre sıfırlandı."
-                                )
-                            st.rerun()
-
-# Uyarılar
-for w in st.session_state.warnings:
-    st.warning(w)
-
-# ---------------------------------------------------------------------------
-# 2. SOL BÖLÜM: Dinamik Filtre Paneli (Görev 4.2)
-# ---------------------------------------------------------------------------
-def apply_filters(df: pd.DataFrame, active_filters: dict, col_types: dict) -> pd.DataFrame:
-    """Seçili filtreleri DataFrame üzerine uygular."""
-    filtered = df.copy()
-    for col, f_val in active_filters.items():
-        if col not in filtered.columns or not f_val:
-            continue
-        c_type = col_types.get(col, "Metin / Kategori")
-        null_mode = f_val.get("null_mode", "Dahil Et")
-
-        # Boş değer filtresi
-        if null_mode == "Yalnızca Boş":
-            filtered = filtered[filtered[col].isna()]
-            continue
-        elif null_mode == "Hariç Tut":
-            filtered = filtered[filtered[col].notna()]
-
-        if c_type == "Sayısal":
-            rng = f_val.get("range")
-            if rng is not None:
-                series_num = pd.to_numeric(filtered[col], errors="coerce")
-                filtered = filtered[
-                    series_num.isna() | ((series_num >= rng[0]) & (series_num <= rng[1]))
-                ]
-        elif c_type == "Tarih":
-            d_rng = f_val.get("date_range")
-            if d_rng and len(d_rng) == 2:
-                series_dt = pd.to_datetime(filtered[col], errors="coerce").dt.date
-                filtered = filtered[
-                    series_dt.isna() | ((series_dt >= d_rng[0]) & (series_dt <= d_rng[1]))
-                ]
-        elif c_type == "Evet/Hayır":
-            choice = f_val.get("bool_choice", "Tümü")
-            if choice == "Evet":
-                filtered = filtered[filtered[col].astype(str).str.lower().isin(["true", "1", "evet", "yes"])]
-            elif choice == "Hayır":
-                filtered = filtered[filtered[col].astype(str).str.lower().isin(["false", "0", "hayır", "no"])]
-        else:  # Metin / Kategori / Kod
-            selected = f_val.get("selected", [])
-            if selected:
-                filtered = filtered[filtered[col].astype(str).isin(selected)]
-            search_txt = f_val.get("search", "").strip()
-            if search_txt:
-                filtered = filtered[filtered[col].astype(str).str.contains(search_txt, case=False, na=False)]
-
-    return filtered
+def load_source():
+    state = st.session_state
+    state.source = state.workspace = state.load_error = None
+    if state.upload is not None:
+        try:
+            state.source = load_file(state.upload)
+        except (ValueError, OSError, BadZipFile, csv.Error, KeyError) as exc:
+            state.load_error = f"Dosya okunamadı. {exc}"
 
 
-df_filtered = None
-
-with st.sidebar:
-    st.header("2. Dinamik Filtreler")
-    if st.session_state.df_raw is None:
-        st.info("Filtreleri görmek için önce bir dosya yükleyin.")
-    else:
-        df_raw = st.session_state.df_raw
-        rid = st.session_state.get("filter_reset_id", 0)
-
-        # Dinamik filtre widget'larını yan etkisiz sıfırlamak için key versioning uygulanır.
-        if st.button("Filtreleri Temizle", use_container_width=True):
-            st.session_state.filters = {}
-            st.session_state.filter_reset_id = rid + 1
-            st.rerun()
+def set_field(ws, field, key):
+    ws.edit(field, st.session_state[key])
 
 
-
-        new_filters = {}
-        for col in df_raw.columns:
-            c_type = st.session_state.column_types.get(col, "Metin / Kategori")
-            with st.expander(f"{col} ({c_type})", expanded=False):
-                f_entry = {}
-                has_nulls = df_raw[col].isna().any()
-                if has_nulls:
-                    f_entry["null_mode"] = st.radio(
-                        "Boş değerler",
-                        options=["Dahil Et", "Hariç Tut", "Yalnızca Boş"],
-                        key=f"null_{col}_{rid}",
-                        horizontal=True,
-                    )
-
-                if c_type == "Sayısal":
-                    s_num = pd.to_numeric(df_raw[col], errors="coerce").dropna()
-                    if not s_num.empty:
-                        min_v, max_v = float(s_num.min()), float(s_num.max())
-                        if min_v < max_v:
-                            f_entry["range"] = st.slider(
-                                "Min - Maks",
-                                min_value=min_v,
-                                max_value=max_v,
-                                value=(min_v, max_v),
-                                key=f"num_{col}_{rid}",
-                            )
-                elif c_type == "Tarih":
-                    s_dt = pd.to_datetime(df_raw[col], errors="coerce").dropna()
-                    if not s_dt.empty:
-                        min_d, max_d = s_dt.min().date(), s_dt.max().date()
-                        f_entry["date_range"] = st.date_input(
-                            "Tarih Aralığı",
-                            value=(min_d, max_d),
-                            key=f"dt_{col}_{rid}",
-                        )
-                elif c_type == "Evet/Hayır":
-                    f_entry["bool_choice"] = st.radio(
-                        "Seçim",
-                        options=["Tümü", "Evet", "Hayır"],
-                        key=f"bool_{col}_{rid}",
-                        horizontal=True,
-                    )
-                else:
-                    uniques = sorted(df_raw[col].dropna().astype(str).unique().tolist())
-                    if len(uniques) <= 50:
-                        f_entry["selected"] = st.multiselect(
-                            "Değer Seçin",
-                            options=uniques,
-                            key=f"cat_{col}_{rid}",
-                        )
-                    f_entry["search"] = st.text_input(
-                        "Metin / Kod Ara",
-                        key=f"txt_{col}_{rid}",
-                    )
-
-                # Etkin filtre kontrolü
-                is_active = (
-                    f_entry.get("null_mode", "Dahil Et") != "Dahil Et"
-                    or bool(f_entry.get("selected"))
-                    or bool(f_entry.get("search", "").strip())
-                    or f_entry.get("bool_choice", "Tümü") != "Tümü"
-                    or ("range" in f_entry and f_entry["range"] != (float(pd.to_numeric(df_raw[col], errors="coerce").min()), float(pd.to_numeric(df_raw[col], errors="coerce").max())))
-                )
-                if is_active:
-                    new_filters[col] = f_entry
-
-        st.session_state.filters = new_filters
-        df_filtered = apply_filters(df_raw, new_filters, st.session_state.column_types)
-
-        st.divider()
-        st.metric("Eşleşen Satır", f"{len(df_filtered)} / {len(df_raw)}")
-
-        if new_filters:
-            st.caption("Etkin filtreler: " + ", ".join(new_filters.keys()))
-
-        # 0 satır durumu
-        if len(df_filtered) == 0:
-            st.error("Seçili filtrelerle eşleşen kayıt kalmadı (0 satır).")
-            st.session_state.chart_result = None
-
-# ---------------------------------------------------------------------------
-# 3, 4 ve 5. BÖLÜMLER: Ana Bölüm, Grafik Ayarları, Sonuç Alanı (Görev 4.3)
-# ---------------------------------------------------------------------------
-def build_chart(df: pd.DataFrame, chart_type: str, x_col: str, y_col: str | None, agg: str):
-    """Seçilen ayarlara göre özet veri ve grafik üretir."""
-    if df is None or df.empty or not x_col or x_col not in df.columns:
-        return None, None
-
-    work = df.copy()
-
-    if chart_type == "Dağılım (Histogram)" or y_col is None or y_col == "(Yok - Satır Sayısı)":
-        summary = work[x_col].astype(str).value_counts().reset_index()
-        summary.columns = [x_col, "Adet"]
-        return summary, "Adet"
-
-    work[y_col] = pd.to_numeric(work[y_col], errors="coerce")
-    work = work.dropna(subset=[y_col])
-    if work.empty:
-        return None, None
-
-    if agg == "Toplam":
-        summary = work.groupby(x_col, as_index=False)[y_col].sum()
-    elif agg == "Ortalama":
-        summary = work.groupby(x_col, as_index=False)[y_col].mean()
-    elif agg == "En Yüksek (Maks)":
-        summary = work.groupby(x_col, as_index=False)[y_col].max()
-    elif agg == "En Düşük (Min)":
-        summary = work.groupby(x_col, as_index=False)[y_col].min()
-    else:
-        summary = work.groupby(x_col, as_index=False)[y_col].count()
-
-    return summary, y_col
+def set_type(ws, column, key):
+    ws.change_type(column, DataType(st.session_state[key]))
 
 
-col_main, col_settings = st.columns([2, 1])
+def set_filter(ws, ctrl, key):
+    value = st.session_state[key]
+    spec = None
+    if ctrl.kind == "multi_select" and value:
+        spec = {"kind": "category", "values": value}
+    elif ctrl.kind == "date" and value:
+        if len(value) != 2:
+            return
+        spec = {"kind": "date", "start": value[0].isoformat(), "end": value[1].isoformat()}
+    elif ctrl.kind == "range":
+        low, high = value
+        spec = {"kind": "number", "min": low, "max": high}
+    elif ctrl.kind == "search" and value.strip():
+        spec = {"kind": "search", "value": value.strip()}
+    elif ctrl.kind in ("boolean", "missing") and value is not None:
+        spec = {"kind": ctrl.kind, "value": value}
+    ws.set_filter(ctrl.column_id, spec)
 
-active_df = df_filtered if df_filtered is not None else st.session_state.df_raw
-all_cols = list(active_df.columns) if active_df is not None else []
-num_cols = [
-    c for c in all_cols
-    if st.session_state.column_types.get(c) == "Sayısal"
-]
 
-with col_settings:
-    with st.container(border=True):
-        st.subheader("4. Grafik Ayarları (Manuel)")
-        if active_df is None:
-            st.info("Grafik ayarları için önce bir dosya yükleyin.")
-            chart_type, x_col, y_col, agg = None, None, None, "Toplam"
+def filter_widget(ws, ctrl, prefix):
+    field = ctrl.column_id
+    kind = ctrl.kind
+    spec = ctrl.value or {}
+    key = f"{prefix}_{kind}_{field}"
+    args = dict(key=key, on_change=set_filter, args=(ws, ctrl, key))
+    if kind == "multi_select":
+        selected = spec.get("values", [])
+        options = list(dict.fromkeys([*ctrl.options, *selected]))
+        st.multiselect(ctrl.name, options, default=selected, **args)
+    elif kind == "date":
+        bounds = tuple(date.fromisoformat(spec[k]) if spec.get(k) else None for k in ("start", "end"))
+        low = bounds[0] or (ctrl.minimum.date() if ctrl.minimum else None)
+        high = bounds[1] or (ctrl.maximum.date() if ctrl.maximum else None)
+        if low and high and low <= high:
+            st.date_input(ctrl.name, value=(low, high), format="DD.MM.YYYY", **args)
         else:
-            chart_type = st.selectbox(
-                "Grafik Türü",
-                options=["Çubuk Grafik", "Çizgi Grafik", "Alan Grafik", "Dağılım (Histogram)"],
-                key="cfg_chart_type",
-            )
-            x_col = st.selectbox(
-                "X Ekseni (Kategori / Tarih)",
-                options=all_cols,
-                key="cfg_x_col",
-            )
-            y_options = ["(Yok - Satır Sayısı)"] + num_cols
-            y_col = st.selectbox(
-                "Y Ekseni (Sayısal Değer)",
-                options=y_options,
-                index=1 if len(num_cols) > 0 else 0,
-                key="cfg_y_col",
-            )
-            agg = st.selectbox(
-                "Hesaplama (Agregasyon)",
-                options=["Toplam", "Ortalama", "En Yüksek (Maks)", "En Düşük (Min)", "Sayım"],
-                key="cfg_agg",
-            )
-def apply_turkish_query():
-    """Widget'lar oluşturulmadan önce sorguyu analiz edip grafik ayarlarını günceller."""
-    q_low = st.session_state.get("query_text", "").strip().lower()
-    if not q_low:
-        return
-
-    if "çizgi" in q_low or "cizgi" in q_low or "trend" in q_low:
-        st.session_state.cfg_chart_type = "Çizgi Grafik"
-    elif "alan" in q_low:
-        st.session_state.cfg_chart_type = "Alan Grafik"
-    elif "dağılım" in q_low or "dagilim" in q_low or "histogram" in q_low:
-        st.session_state.cfg_chart_type = "Dağılım (Histogram)"
+            st.caption("Uygun tarih aralığı bulunamadı.")
+    elif kind == "range":
+        low, high = spec.get("min"), spec.get("max")
+        bounds = [float(v) for v in (ctrl.minimum, ctrl.maximum, low, high) if v is not None]
+        if bounds and min(bounds) < max(bounds):
+            values = (float(low) if low is not None else min(bounds),
+                      float(high) if high is not None else max(bounds))
+            st.slider(ctrl.name, min(bounds), max(bounds), values, **args)
+        elif bounds:
+            st.caption(f"{ctrl.name} · {bounds[0]:g}")
+        else:
+            st.caption("Uygun değer aralığı bulunamadı.")
+    elif kind == "search":
+        st.text_input(f"{ctrl.name} içinde ara", value=spec.get("value", ""), **args)
     else:
-        st.session_state.cfg_chart_type = "Çubuk Grafik"
+        labels = {None: "Tümü", True: "Evet", False: "Hayır",
+                  "only_missing": "Yalnızca boş", "exclude_missing": "Boşları hariç tut"}
+        values = list(dict.fromkeys([None, *ctrl.options, spec.get("value")]))
+        st.selectbox("Boş değerler" if kind == "missing" else ctrl.name, values,
+                     index=values.index(spec.get("value")), format_func=labels.get, **args)
+    if ctrl.active:
+        st.button("Filtreyi kaldır", key=f"remove_{key}", on_click=ws.set_filter, args=(field, None))
 
-    for c in all_cols:
-        if c.lower() in q_low:
-            if c in num_cols:
-                st.session_state.cfg_y_col = c
-            else:
-                st.session_state.cfg_x_col = c
+
+def filters_panel(ws, prefix):
+    st.header("2. Dinamik Filtreler")
+    if not ws:
+        st.info("Filtreleri görmek için önce bir tablo seçin.")
+        return
+    st.button("Filtreleri Temizle", key="clear_filters", on_click=ws.edit, args=("filters", {}))
+    for ctrl in ws.view.controls:
+        with st.expander(ctrl.name if ctrl.kind != "missing" else f"{ctrl.name} · Boş değerler",
+                         expanded=ctrl.active):
+            filter_widget(ws, ctrl, prefix)
+    st.metric("Eşleşen Satır", f"{ws.row_count} / {len(ws.table.data)}")
+    for column, values in ws.view.unmatched.items():
+        st.warning(f"Eşleşmeyen seçim · {column} · {values}")
 
 
-with col_main:
+def chart_settings(ws, prefix):
+    st.subheader("4. Grafik Ayarları (Manuel)")
+    if not ws:
+        st.info("Grafik ayarları için önce bir tablo seçin.")
+        return
+    names = {c.column_id: c.name for c in ws.table.columns}
+
+    def choose(field, label, choices, labels):
+        key = f"{prefix}_cfg_{field}"
+        current = ws.plan.get(field)
+        options = [None, *choices]
+        if current not in options:
+            options.append(current)
+        st.selectbox(label, options, index=options.index(current),
+                     format_func=lambda item: "Seçiniz" if item is None else labels.get(item, item),
+                     key=key, on_change=set_field, args=(ws, field, key))
+
+    choose("chart_type", "Grafik Türü", CHARTS, CHARTS)
+    chart = ws.plan.get("chart_type")
+    if not chart:
+        return
+    x_name = {"pie": "Dilimler", "bar": "Kategori", "line": "Tarih / Sıra", "scatter": "X Ekseni"}
+    choose("group_by", x_name[chart], ws.choices("group_by"), names)
+    if chart != "scatter":
+        choose("aggregation", "Hesaplama", OPERATIONS, OPERATIONS)
+    if ws.plan.get("aggregation") != "count":
+        choose("measure", "Y Ekseni" if chart == "scatter" else "Değer", ws.choices("measure"), names)
+    if chart != "pie":
+        choose("color", "Seri" if chart == "line" else "Renk kırılımı", ws.choices("color"), names)
+
+
+def query_panel(ws, key):
+    st.subheader("3. Türkçe Sorgu")
+    if not ws:
+        st.info("Sorgu için önce bir tablo seçin.")
+        return
+    text = st.text_input("Türkçe sorgunuz (isteğe bağlı)", key=f"query_{key}", on_change=ws.cancel,
+                         placeholder="Örn. Ocak 2025’te satılan adetleri ürünlere göre göster")
+    st.caption("Sorgu gönderildiğinde alan bilgileri ve etkin seçimler yapılandırılmış modele iletilir.")
+    if st.button("Sorgula", key="ask", type="primary", disabled=not text.strip()):
+        ws.propose(text)
+
+    pending = ws.pending
+    if pending and pending.status == "confirmation":
+        st.write("Önerilen değişiklikler")
+        proposed = ws.preview()
+        for field in sorted(ws.plan.keys() | proposed.keys()):
+            if ws.plan.get(field) != proposed.get(field):
+                st.json({field: {"önce": ws.plan.get(field), "sonra": proposed.get(field)}})
+        yes, no = st.columns(2)
+        yes.button("Onayla", key="approve", on_click=ws.confirm, args=(True,))
+        no.button("Vazgeç", key="reject", on_click=ws.confirm, args=(False,))
+    elif pending and pending.status == "clarification":
+        st.write(pending.question)
+        answer = st.selectbox("Yanıt", pending.options, index=None, key=f"answer_{key}")
+        send, cancel = st.columns(2)
+        send.button("Yanıtı gönder", on_click=ws.clarify, args=(answer,), disabled=answer is None)
+        cancel.button("Vazgeç", key="dismiss", on_click=ws.cancel)
+    if ws.error:
+        st.error(ws.error)
+
+
+def result_panel(ws, key):
+    st.subheader("5. Sonuç Alanı")
+    if not ws:
+        st.info("Sonuçları görmek için önce bir tablo seçin.")
+        return
+    if not ws.row_count:
+        st.warning("Filtrelerle eşleşen kayıt yok.")
+        return
+    if hasattr(ws.view, "warnings"):
+        for warning in ws.view.warnings:
+            st.warning(warning)
+    if ws.figure is None:
+        if not ws.error:
+            st.info("Grafik ayarlarını tamamlayın veya Türkçe sorgu girin.")
+        return
+    result = ws.view
+    one, two = st.columns(2)
+    one.metric("Filtrelenmiş Satır", result.row_count)
+    two.metric("Gösterilen değer", len(result.data))
+    with st.expander("Görünüm"):
+        title = st.text_input("Başlık", key=f"title_{key}")
+        palette = st.selectbox("Renk paleti", list(PALETTES), key=f"palette_{key}")
+    default = f"{result.labels['x']} — {result.labels['y']}"
+    update_style(ws.figure, title=title or default, palette=PALETTES[palette])
+    st.plotly_chart(ws.figure, theme=None)
+    with st.expander("Özet Tabloyu Gör"):
+        st.dataframe(result.data.rename(columns={**result.labels, "share": "Pay (0–1)"}))
+
+
+def main():
+    st.set_page_config(page_title="LIFT UP AI DataViz", layout="wide", initial_sidebar_state="expanded")
+    st.title("LIFT UP AI DataViz")
+    state = st.session_state
     with st.container(border=True):
-        st.subheader("3. Ana Bölüm — Türkçe Sorgu Alanı")
-        query_col, btn_col = st.columns([3, 1])
-        with query_col:
-            st.text_input(
-                "Türkçe sorgunuz (isteğe bağlı)",
-                key="query_text",
-                placeholder="Örn: Kategoriye göre toplam satışları çubuk grafikte göster",
-                label_visibility="collapsed",
-            )
-        with btn_col:
-            st.button(
-                "Sorgula / Çiz",
-                type="primary",
-                use_container_width=True,
-                on_click=apply_turkish_query,
-            )
+        st.subheader("1. Veri Yükleme ve Tablo Ayarları")
+        upload, tables = st.columns(2)
+        upload.file_uploader("CSV veya Excel dosyası yükleyin", type=["csv", "xlsx"],
+                             key="upload", on_change=load_source)
+        if state.get("load_error"):
+            st.error(state.load_error)
+        source = state.get("source")
+        if source:
+            labels = {t.table_id: t.name for t in source.candidates}
+            selected = tables.selectbox("Sayfa / Tablo Seçin", list(labels),
+                                        format_func=labels.get, key=f"table_{source.data_version}",
+                                        index=0 if len(labels) == 1 else None)
+            if not selected:
+                state.workspace = None
+            elif not state.get("workspace") or state.workspace.table.table_id != selected:
+                source.select_table(selected)
+                state.workspace = Workspace(profile_table(source))
+        ws = state.get("workspace")
+        # The source and revision scope widget state to the current plan, including LLM updates.
+        key = ws.table.table_id if ws else ""
+        prefix = f"{key}_{ws.revision}" if ws else ""
+        if ws:
+            with st.expander("Veri Önizleme (İlk 10 satır)"):
+                st.dataframe(ws.table.raw_data.head(10))
+            with st.expander("Sütun Türü Düzeltme"):
+                for col in ws.table.columns:
+                    widget = f"{prefix}_type_{col.column_id}"
+                    st.selectbox(f"Tür ({col.name})", list(TYPES), format_func=TYPES.get,
+                                 index=list(TYPES).index(col.data_type.value), key=widget,
+                                 on_change=set_type, args=(ws, col.column_id, widget))
+
+    with st.sidebar:
+        filters_panel(ws, prefix)
+    content, settings = st.columns([3, 1])
+    with settings, st.container(border=True):
+        chart_settings(ws, prefix)
+    with content:
+        with st.container(border=True):
+            query_panel(ws, key)
+        with st.container(border=True):
+            result_panel(ws, key)
 
 
-    with st.container(border=True) :
-        st.subheader("5. Sonuç Alanı")
-        if active_df is None:
-            st.info("Sonuçları görmek için önce bir dosya yükleyin.")
-        elif len(active_df) == 0:
-            st.warning("Filtreler sonucunda görüntülenecek veri kalmadı (0 satır).")
-        elif x_col is not None:
-            summary_df, val_col = build_chart(active_df, chart_type, x_col, y_col, agg)
-            if summary_df is not None and not summary_df.empty:
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Filtrelenmiş Satır", len(active_df))
-                m2.metric("Grup Sayısı", len(summary_df))
-                m3.metric("Toplam Değer", f"{summary_df[val_col].sum():,.2f}")
-
-                if st.session_state.filters:
-                    st.caption("Etkin filtreler: " + " | ".join(st.session_state.filters.keys()))
-
-                chart_data = summary_df.set_index(x_col)[val_col]
-                if chart_type == "Çizgi Grafik":
-                    st.line_chart(chart_data, use_container_width=True)
-                elif chart_type == "Alan Grafik":
-                    st.area_chart(chart_data, use_container_width=True)
-                else:
-                    st.bar_chart(chart_data, use_container_width=True)
-
-                with st.expander("Özet Tabloyu Gör", expanded=False):
-                    st.dataframe(summary_df, use_container_width=True)
-            else:
-                st.warning("Seçilen sütunlarla grafik oluşturulamadı. Sayısal bir Y ekseni seçin.")
+if __name__ == "__main__":
+    main()

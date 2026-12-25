@@ -2,7 +2,20 @@
 
 Yapay Zekâ Destekli Veri Görselleştirme Uygulaması, Türk Havacılık ve Uzay Sanayii A.Ş. (TUSAŞ) LIFT UP programı kapsamında yürütülen bir projedir. Projenin amacı, kullanıcıların Excel ve CSV dosyalarındaki verileri kod yazmadan inceleyebilmesini ve sonuçları etkileşimli grafiklerle karşılaştırabilmesini sağlamaktır.
 
-Proje, gereksinimlerin ve sistem mimarisinin tanımlandığı aşamadadır. Bu depo ilk sürümün kapsamını, bileşenlerin sorumluluklarını ve değerlendirme ölçütlerini içerir.
+Streamlit prototipi tablo seçimini, dinamik filtreleri, Türkçe sorgu hizmetini, hesaplama motorunu ve Plotly grafiklerini aynı çalışma alanında birleştirir.
+
+## Prototipi çalıştırma
+
+Proje kökünde bir Python sanal ortamını etkinleştirdikten sonra aşağıdaki komutları çalıştırın.
+
+```powershell
+python -m pip install -r requirements.txt
+python -m streamlit run app/streamlit_app.py
+```
+
+Manuel kullanım için model bağlantısı gerekmez. [Örnek satış dosyasında](data/sample/satislar.csv) pasta grafiği için dilim olarak `urun`, hesaplama olarak toplam ve değer olarak `adet` seçin. Şubat 2025 ve Ankara filtreleri uygulandığında tek kayıt kalır. Bu kayıtta 6 adet Ajanda satılmıştır.
+
+Türkçe sorgu için [model ayarlarını](src/llm/README.md) kullanın. Modelin önerdiği değişiklikler onaydan sonra uygulanır. [Kabul testleri](tests/README.md) gerçek bir model bağlantısı gerektirmez.
 
 ## İlk sürümün kapsamı
 

@@ -1,6 +1,6 @@
 # Türkçe sorgu servisi
 
-Bu arayüz, ortak `AnalysisPlan` ve veri profili henüz tanımlanmadığı için geçicidir. Arayüz ve veri ekipleri ortak şemayı oluşturduğunda bu katman bir adaptörle eşleştirilmelidir; diğer ekiplerin modülleri değiştirilmemiştir.
+Streamlit arayüzü [çalışma alanı](../../app/workspace.py) üzerinden sorgu servisine bağlanır. Sütun bilgilerini `llm_columns` hazırlar. Çalışma alanı onaylanan değişiklikleri seçili tablonun kimliği ve veri sürümü ile ortak analiz planına aktarır.
 
 `suggest_plan(query, columns, current_plan, client=None)` mevcut planı değiştirmeden `PlanResult` döndürür:
 
@@ -22,7 +22,7 @@ Model belirsizlik ve çelişkiler için netleştirme yapmaya yönlendirilir; anc
 
 ## Netleştirme devam sözleşmesi
 
-Servis oturum veya konuşma geçmişi tutmaz. Aşağıdaki sözleşme, henüz uygulanmamış arayüz ile servis arasındaki geçici entegrasyon kuralıdır:
+Servis oturum veya konuşma geçmişi tutmaz. Netleştirme sırasında bekleyen isteği uygulama yönetir.
 
 1. Arayüz bir `clarification` aldığında ilk sorguyu, dönen `question` ve `options` değerlerini, o andaki veri kaynağı/sürümünü ve planın sürümünü veya değişmez bir kopyasını aynı bekleyen istek olarak saklar. Planı ve grafiği değiştirmez.
 2. Soru ve seçenekleri kullanıcıya gösterir; kullanıcının açık seçimini veya kendi açıklamasını bekler. Seçenekleri kullanıcı adına seçmez.

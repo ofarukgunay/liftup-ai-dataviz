@@ -65,4 +65,4 @@ Başlangıç ve bitiş dahildir. Aralıkta tek sınır verilebilir. Arayüzdeki 
 
 [LLM servisinin](../llm/README.md) sütun listesi için `llm_columns(table)` kullanılır. Ortak alanlar `chart_type`, `group_by`, `measure`, `aggregation` ve `filters` olarak adlandırılır. Kullanıcıya ait tablo ve sürüm bilgileri uygulamada korunmalıdır. Yalnızca kullanıcı onayından sonra `confirm_plan` tarafından `updated` durumuyla dönen `plan` sözlüğü `compute` çağrısına verilir. Sorgu sırasında kaynak değiştiyse öneri geçersizdir.
 
-Mevcut sorgu servisi pasta, çubuk ve çizgi önerir. Dağılım, renk kırılımı, metin arama ve boşluk koşulları analiz katmanında manuel kullanılabilir. Streamlit ekranındaki yerel hesaplama ve çizim işlevleri bu modüllere henüz bağlanmamıştır.
+Mevcut sorgu servisi pasta, çubuk ve çizgi önerir. Dağılım, renk kırılımı, metin arama ve boşluk koşulları manuel kullanılabilir. [Çalışma alanı](../../app/workspace.py) kısmi seçimlerde filtre seçeneklerini, plan tamamlandığında hesaplanmış sonucu ve grafiği günceller. Modelin desteklemediği filtreler uygulamada tutulur.
